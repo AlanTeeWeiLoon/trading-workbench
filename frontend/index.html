@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Trading Workbench</title>
+    <!-- Installable (Add to Home Screen): an app icon, full-screen launch, and
+         the offline cache in public/sw.js. On iOS the 7-day storage eviction
+         does not apply once it's installed, so the cache survives. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0f0f0e" />
+    <link rel="icon" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Trading" />
+    <!-- Paint the saved theme before the app loads, so a non-default theme
+         never flashes teal first (lib/appearance.ts keeps it in sync after). -->
+    <script>
+      try { var t = JSON.parse(localStorage.getItem('ui.theme') || 'null'); if (t && t !== 'teal') document.documentElement.setAttribute('data-theme-accent', t) } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Boot guard: if the app never draws (a script that failed to load, a
+         stale offline copy, a crash on start) the page would stay black with
+         no clue. Instead show what went wrong and a one-tap cache reset. -->
+    <div id="boot-fail" hidden style="position:fixed;inset:0;z-index:99;overflow:auto;padding:max(24px,env(safe-area-inset-top)) 20px 24px;background:#0f0f0e;color:#e8e6e1;font:14px/1.5 system-ui,-apple-system,sans-serif">
+      <h1 style="margin:0 0 6px;font-size:18px">The app didn't start</h1>
+      <p style="margin:0 0 14px;color:#a8a49c">Usually an old offline copy after an update. Reset clears it and loads the latest version (your settings stay).</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">
+        <button id="boot-reset" style="padding:10px 16px;border-radius:10px;border:0;background:#2bb3a3;color:#04110f;font-weight:700;font-size:14px">Reset Cache &amp; Reload</button>
+        <button id="boot-reload" style="padding:10px 16px;border-radius:10px;border:1px solid #3a3833;background:transparent;color:#e8e6e1;font-weight:600;font-size:14px">Reload</button>
+      </div>
+      <pre id="boot-errors" style="margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.45 ui-monospace,Menlo,monospace;color:#e07a6e"></pre>
+    </div>
+    <script>
+      (function () {
+        var errs = []
+        var root = document.getElementById('root')
+        var box = document.getElementById('boot-fail')
+        function blank() { return !root.firstElementChild }
+        function show() {
+          if (!blank()) return
+          document.getElementById('boot-errors').textContent = errs.length ? errs.slice(-6).join('\n\n') : 'No error was reported — the app just never drew.'
+          box.hidden = false
+        }
+        window.addEventListener('error', function (e) {
+          var t = e.target
+          if (t && t !== window && (t.src || t.href)) errs.push('Failed to load ' + (t.src || t.href))
+          else errs.push((e.message || 'Error') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '') + (e.error && e.error.stack ? '\n' + String(e.error.stack).split('\n').slice(0, 4).join('\n') : ''))
+          setTimeout(show, 1500) // a crash that unmounts the app leaves #root empty
+        }, true)
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e.reason
+          errs.push('Unhandled: ' + (r && (r.stack || r.message) ? String(r.stack || r.message).split('\n').slice(0, 4).join('\n') : String(r)))
+          setTimeout(show, 1500)
+        })
+        setTimeout(show, 12000) // nothing drawn after 12 s
+        document.getElementById('boot-reload').onclick = function () { location.reload() }
+        document.getElementById('boot-reset').onclick = function () {
+          var jobs = []
+          if (navigator.serviceWorker) jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister() })) }))
+          if (window.caches) jobs.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k) })) }))
+          Promise.all(jobs).catch(function () {}).then(function () { location.reload() })
+        }
+      })()
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

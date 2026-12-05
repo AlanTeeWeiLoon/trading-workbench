@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+# TypeScript's incremental-check cache (tsc -b); machine-specific, regenerated
+*.tsbuildinfo
+
+# App data & secrets
+backend/data/
+.env
+
+# Exported notes (NOTE_EXPORT_DIR when pointed inside the repo)
+NoteModule/
+
+# OS / editor
+.DS_Store
+Thumbs.db

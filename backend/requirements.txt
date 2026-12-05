@@ -1,0 +1,25 @@
+# Moomoo OpenAPI SDK (talks to local OpenD gateway) — import name: moomoo
+# NOTE: do NOT pin protobuf/pandas manually; let the SDK's metadata resolve them.
+moomoo-api~=10.12
+
+# Web framework
+fastapi>=0.115
+XlsxWriter>=3.2  # Trade Lessons -> Excel export (pure Python)
+uvicorn[standard]>=0.30
+
+# Config & validation
+pydantic>=2.7
+pydantic-settings>=2.3
+
+# SDK returns DataFrames
+# <3.1: Windows Smart App Control blocks pandas 3.1.1's compiled timedeltas DLL
+# ("An Application Control policy has blocked this file"); 3.0.6 is allowed.
+pandas>=2.0,<3.1
+
+# SQLite cache
+SQLAlchemy>=2.0
+# Phone push notifications (Web Push, VAPID)
+pywebpush>=2.0
+
+# Tests
+pytest>=8.0

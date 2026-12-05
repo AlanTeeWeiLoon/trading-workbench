@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Offline Cache Check</title>
+    <meta name="theme-color" content="#0f0f0e" />
+    <!-- Deliberately dependency-free, outside the React app and outside the
+         build graph. When the app itself won't load on the phone there is no
+         console to read (no Mac, so no Safari remote devtools), so this page is
+         the only way to see whether the worker installed, what it cached, and
+         why registration failed. Keep it plain HTML. -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f0f0e;
+        --card: #1a1a18;
+        --line: #2f2f2b;
+        --ink: #e7e5e4;
+        --dim: #a8a29e;
+        --ok: #4ade80;
+        --bad: #f87171;
+        --warn: #fbbf24;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 1rem;
+        background: var(--bg);
+        color: var(--ink);
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+      h1 {
+        margin: 0 0 0.25rem;
+        font-size: 17px;
+      }
+      p.sub {
+        margin: 0 0 1rem;
+        color: var(--dim);
+        font-size: 12px;
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 0.75rem;
+        margin-bottom: 0.75rem;
+      }
+      .row {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.3rem 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .row:last-child {
+        border-bottom: 0;
+      }
+      .row b {
+        font-weight: 600;
+        color: var(--dim);
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .row span {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .ok {
+        color: var(--ok);
+      }
+      .bad {
+        color: var(--bad);
+      }
+      .warn {
+        color: var(--warn);
+      }
+      .verdict {
+        font-size: 15px;
+        font-weight: 700;
+        margin: 0 0 0.35rem;
+      }
+      .verdict + p {
+        margin: 0;
+        color: var(--dim);
+        font-size: 12.5px;
+      }
+      .btns {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      button {
+        flex: 1 1 8rem;
+        cursor: pointer;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #26261f;
+        color: var(--ink);
+        font: inherit;
+        font-weight: 600;
+        padding: 0.6rem 0.75rem;
+      }
+      button.danger {
+        color: var(--bad);
+      }
+      pre {
+        margin: 0.5rem 0 0;
+        max-height: 11rem;
+        overflow: auto;
+        color: var(--dim);
+        font-size: 11.5px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      progress {
+        width: 100%;
+        height: 6px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- There's no address bar in a Home Screen app, so this is the way back. -->
+    <p class="sub" style="margin-bottom: 0.5rem">
+      <a href="/" style="color: #a8a29e">&larr; Back to the app</a>
+    </p>
+    <h1>Offline Cache Check</h1>
+    <p class="sub">Diagnostics for the Home Screen app. Open this while the PC is awake.</p>
+
+    <section id="verdict"><div class="verdict">Checking…</div></section>
+
+    <section id="facts"></section>
+
+    <section>
+      <div class="btns">
+        <button id="recheck">Re-check</button>
+        <button id="testapi">Test connection</button>
+        <button id="fill">Download all for offline</button>
+        <button id="reset" class="danger">Reset cache</button>
+      </div>
+      <progress id="prog" hidden></progress>
+      <pre id="log"></pre>
+    </section>
+
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const log = (m) => {
+        $('log').textContent = (m + '\n' + $('log').textContent).slice(0, 4000)
+      }
+
+      function facts(rows) {
+        $('facts').innerHTML = rows
+          .map(
+            ([k, v, cls]) =>
+              `<div class="row"><b>${k}</b><span class="${cls || ''}">${v}</span></div>`,
+          )
+          .join('')
+      }
+
+      function verdict(title, body, cls) {
+        $('verdict').innerHTML =
+          `<div class="verdict ${cls}">${title}</div><p>${body}</p>`
+      }
+
+      /** Ask the active worker something over a MessageChannel. */
+      function ask(sw, message, ms = 8000) {
+        return new Promise((resolve) => {
+          const ch = new MessageChannel()
+          const t = setTimeout(() => resolve(null), ms)
+          ch.port1.onmessage = (e) => {
+            clearTimeout(t)
+            resolve(e.data)
+          }
+          try {
+            sw.postMessage(message, [ch.port2])
+          } catch {
+            clearTimeout(t)
+            resolve(null)
+          }
+        })
+      }
+
+      async function check() {
+        const secure = window.isSecureContext
+        const supported = 'serviceWorker' in navigator
+        const standalone =
+          window.matchMedia('(display-mode: standalone)').matches ||
+          window.navigator.standalone === true
+        const savedError = (() => {
+          try {
+            return localStorage.getItem('pwa.swError')
+          } catch {
+            return null
+          }
+        })()
+
+        const rows = [
+          ['Address', location.host],
+          ['HTTPS (secure)', secure ? 'yes' : 'NO', secure ? 'ok' : 'bad'],
+          ['Worker supported', supported ? 'yes' : 'NO', supported ? 'ok' : 'bad'],
+          ['Opened from Home Screen', standalone ? 'yes' : 'no (Safari tab)', standalone ? 'ok' : 'warn'],
+          ['Online now', navigator.onLine ? 'yes' : 'no'],
+        ]
+
+        if (!secure) {
+          facts(rows)
+          return verdict(
+            'Wrong address',
+            'Service workers only run over HTTPS. Open https://my-pc.tailnet.ts.net (no :8000) instead of this address.',
+            'bad',
+          )
+        }
+        if (!supported) {
+          facts(rows)
+          return verdict('Not supported', 'This browser cannot cache the app offline.', 'bad')
+        }
+
+        const reg = await navigator.serviceWorker.getRegistration()
+        const controller = navigator.serviceWorker.controller
+        rows.push(['Registered', reg ? 'yes' : 'NO', reg ? 'ok' : 'bad'])
+        rows.push([
+          'Worker state',
+          reg
+            ? [
+                reg.active && 'active',
+                reg.installing && 'installing',
+                reg.waiting && 'waiting',
+              ]
+                .filter(Boolean)
+                .join(' + ') || 'none'
+            : '—',
+          reg && reg.active ? 'ok' : 'bad',
+        ])
+        rows.push(['Controls this page', controller ? 'yes' : 'no', controller ? 'ok' : 'warn'])
+        if (savedError) rows.push(['Last error', savedError, 'bad'])
+
+        if (!reg || !reg.active) {
+          facts(rows)
+          return verdict(
+            'No worker installed',
+            'Nothing is cached, so the app cannot open when the PC is asleep. Tap "Download all for offline" below, or press Reset cache and reload this page.',
+            'bad',
+          )
+        }
+
+        const st = await ask(reg.active, { type: 'STATUS' })
+        if (!st) {
+          facts(rows)
+          return verdict(
+            'Worker not answering',
+            'It is registered but did not reply. Press Reset cache, then reload.',
+            'warn',
+          )
+        }
+
+        // Storage headroom. A full quota is invisible from the app itself: the
+        // worker just fails to store, then re-downloads everything on the next
+        // load, which saturates the tunnel and starves the real API calls.
+        if (navigator.storage && navigator.storage.estimate) {
+          try {
+            const { usage = 0, quota = 0 } = await navigator.storage.estimate()
+            const mb = (n) => (n / 1024 / 1024).toFixed(1) + ' MB'
+            const pct = quota ? Math.round((usage / quota) * 100) : 0
+            rows.push([
+              'Storage used',
+              `${mb(usage)} of ${mb(quota)} (${pct}%)`,
+              pct > 85 ? 'bad' : pct > 60 ? 'warn' : 'ok',
+            ])
+          } catch {
+            // estimate() unavailable — skip the row
+          }
+        }
+        if (st.quotaHit) rows.push(['Storage full', 'YES — cache incomplete', 'bad'])
+
+        rows.push(['Cache version', st.version])
+        // `missing` is asked of the cache per URL. The old row counted cache
+        // ENTRIES against the manifest length, which can read as complete (or
+        // even overshoot — "145 / 138") while files are genuinely absent,
+        // because one file can occupy two entries when the tunnel attaches
+        // `Vary: Accept-Encoding`. Fall back to the old figure only if an
+        // older worker is still the active one.
+        const known = typeof st.missing === 'number'
+        const missing = known ? st.missing : Math.max(0, st.expected - st.shell)
+        rows.push([
+          'App files cached',
+          `${st.expected - missing} / ${st.expected}`,
+          missing === 0 ? 'ok' : 'warn',
+        ])
+        rows.push([
+          'Offline page ready',
+          st.hasIndex ? 'yes' : 'NO',
+          st.hasIndex ? 'ok' : 'bad',
+        ])
+        rows.push([
+          'Saved content responses',
+          st.content,
+          st.content > 0 ? 'ok' : 'warn',
+        ])
+        facts(rows)
+
+        if (st.contentUrls && st.contentUrls.length) {
+          log('Cached content:\n  ' + st.contentUrls.join('\n  '))
+        }
+
+        if (!st.hasIndex) {
+          verdict(
+            'Shell missing',
+            'The worker is running but has no copy of the page itself. Tap "Download all for offline".',
+            'bad',
+          )
+        } else if (missing > 0) {
+          verdict(
+            'Partly ready',
+            `The dashboard will open offline, but ${missing} file(s) are missing, so some pages will not load. Tap "Download all for offline" while the PC is awake.`,
+            'warn',
+          )
+          if (st.missingSample && st.missingSample.length) {
+            log('Missing:\n  ' + st.missingSample.join('\n  ') + (missing > st.missingSample.length ? `\n  …and ${missing - st.missingSample.length} more` : ''))
+          }
+        } else if (st.content === 0) {
+          verdict(
+            'App ready, no content yet',
+            'The app itself will open offline. Now open Insight, News, Mail and Learn once while online so their content is saved too.',
+            'warn',
+          )
+        } else {
+          verdict('Ready for offline', 'Put the PC to sleep and open the app from your Home Screen.', 'ok')
+        }
+      }
+
+      $('recheck').onclick = () => {
+        $('log').textContent = ''
+        check()
+      }
+
+      /* Hit the real endpoints the pages use, from the phone itself. When every
+       * page sits on a spinner this is the only way to tell apart "the request
+       * never returns", "it returns an error" and "it returns a stale cached
+       * copy" — from the PC all three look identical (a healthy 200). */
+      $('testapi').onclick = async () => {
+        $('log').textContent = ''
+        const paths = [
+          '/api/health',
+          '/api/news?limit=40',
+          '/api/insight/consensus',
+          '/api/video_notes',
+          '/api/positions?account=paper',
+        ]
+        log('Testing ' + paths.length + ' endpoints…')
+        for (const p of paths) {
+          const t0 = Date.now()
+          try {
+            const ctl = new AbortController()
+            const timer = setTimeout(() => ctl.abort(), 25000)
+            const res = await fetch(p, { signal: ctl.signal })
+            clearTimeout(timer)
+            const body = await res.arrayBuffer()
+            // Bytes under 1 KB, not "0KB" — a small-but-valid response (health
+            // is ~230 bytes) read as an empty body and sent me chasing it.
+            const n = body.byteLength
+            const size = n < 1024 ? `${n}B` : `${(n / 1024).toFixed(0)}KB`
+            const cached = res.headers.get('X-From-Cache') === '1' ? ' [from cache]' : ''
+            log(`${res.status}  ${Date.now() - t0}ms  ${size}${cached}  ${p}`)
+          } catch (e) {
+            const why = e && e.name === 'AbortError' ? 'TIMED OUT (>25s)' : String(e)
+            log(`FAIL  ${Date.now() - t0}ms  ${why}  ${p}`)
+          }
+        }
+        log('Done.')
+      }
+
+      $('fill').onclick = async () => {
+        $('prog').hidden = false
+        log('Downloading… keep this page open.')
+        try {
+          let reg = await navigator.serviceWorker.getRegistration()
+          if (!reg) {
+            log('No worker — registering /sw.js')
+            reg = await navigator.serviceWorker.register('/sw.js')
+          }
+          await navigator.serviceWorker.ready
+          reg = await navigator.serviceWorker.getRegistration()
+          const target = reg && (reg.active || reg.waiting || reg.installing)
+          if (!target) throw new Error('worker never became active')
+          const res = await ask(target, { type: 'FILL_CACHE' }, 180000)
+          log(res ? `Done — stored ${res.stored} new file(s).` : 'Timed out; run it again.')
+        } catch (e) {
+          log('Failed: ' + (e && e.message ? e.message : e))
+        }
+        $('prog').hidden = true
+        check()
+      }
+
+      $('reset').onclick = async () => {
+        $('prog').hidden = false
+        try {
+          const regs = await navigator.serviceWorker.getRegistrations()
+          await Promise.all(regs.map((r) => r.unregister()))
+          const keys = await caches.keys()
+          await Promise.all(keys.map((k) => caches.delete(k)))
+          log(`Unregistered ${regs.length} worker(s), deleted ${keys.length} cache(s).`)
+          log('Now open the app once, then come back and press Re-check.')
+        } catch (e) {
+          log('Failed: ' + (e && e.message ? e.message : e))
+        }
+        $('prog').hidden = true
+        check()
+      }
+
+      check()
+    </script>
+  </body>
+</html>
